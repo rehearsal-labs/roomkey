@@ -71,7 +71,8 @@ enum Action {
 
 fn demo() -> Result<()> {
     let dir = tempfile::Builder::new().prefix("roomkey-demo-").tempdir()?;
-    let main = dir.path().join("sample");
+    // macOS exposes its temporary directory through the /var symlink.
+    let main = dir.path().canonicalize()?.join("sample");
     fs::create_dir(&main)?;
     let git = |args: &[&str]| git_at(&main, args);
     git(&["init", "-q", "-b", "main"])?;

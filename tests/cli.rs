@@ -245,6 +245,19 @@ fn independent_sessions_and_native_worktrees() {
 fn demo_needs_no_existing_project() {
     let temp = TempDir::new().unwrap();
     assert!(run(temp.path(), BIN, &["demo"], true).contains("Demo complete"));
+    let alias = temp.path().join("alias");
+    symlink(temp.path().canonicalize().unwrap(), &alias).unwrap();
+    let demo = Command::new(BIN)
+        .arg("demo")
+        .env("TMPDIR", &alias)
+        .output()
+        .unwrap();
+    assert!(
+        demo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&demo.stderr)
+    );
+    fs::remove_file(alias).unwrap();
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 }
 
