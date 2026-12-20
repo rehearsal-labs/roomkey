@@ -5,14 +5,43 @@ use sha2::{Digest, Sha256};
 use std::{
     env,
     io::{self, Read},
+    os::unix::process::CommandExt,
     path::Path,
-    process::{Command, ExitStatus},
+    process::{Command, ExitStatus, Stdio},
 };
 
 fn label(agent: &str, id: &str) -> String {
     let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
     format!("{agent}:{}", &hash[..24])
 }
+
+pub fn retry_cleanup(name: &str, owner: &str) -> Result<()> {
+    ensure!(owner.starts_with("native:claude:"), "Unknown native owner");
+    cleanup_after_exit(name, owner)
+}
+
+// Child shells and the parent CLI can outlive an exit hook briefly.
+// Release the lock between attempts and recheck ownership and safety each time.
+fn cleanup_after_exit(name: &str, owner: &str) -> Result<()> {
+    let cwd = env::current_dir()?;
+    for wait_ms in [0, 150, 350, 750, 1500] {
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+        let repo = Repo::open(&cwd, false)?;
+        let Some(room) = repo.rooms()?.into_iter().find(|r| r.name == name) else {
+            return Ok(());
+        };
+        ensure!(
+            room.owner == owner && (room.state == "released" || owner.starts_with("launcher:")),
+            "Reservation changed"
+        );
+        match repo.finish(&room, owner) {
+            Err(error) if error.is::<crate::rooms::Busy>() => continue,
+            result => return result,
+        }
+    }
+    Err(crate::rooms::Busy.into())
+}
+
 pub fn session(agent: &str, task: &str, base: Option<&str>, args: &[String]) -> Result<ExitStatus> {
     let cwd = env::current_dir()?;
     let name = format!("{agent}-{task}");
@@ -25,26 +54,8 @@ pub fn session(agent: &str, task: &str, base: Option<&str>, args: &[String]) -> 
         .current_dir(path)
         .env("ROOMKEY_LAUNCHER", &pid)
         .status();
-    // A child shell may outlive the CLI briefly. Release the registry lock
-    // between attempts and rebuild the full removal permit each time.
-    for wait_ms in [0, 150, 350, 750, 1500] {
-        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
-        let repo = Repo::open(&cwd, false)?;
-        let Some(room) = repo
-            .rooms()?
-            .into_iter()
-            .find(|r| r.name == name && r.owner == owner)
-        else {
-            break;
-        };
-        match repo.finish(&room, &owner) {
-            Ok(()) => break,
-            Err(error) if error.is::<crate::rooms::Busy>() && wait_ms < 1500 => continue,
-            Err(error) => {
-                eprintln!("Kept {name}. {error}. Run roomkey audit.");
-                break;
-            }
-        }
+    if let Err(error) = cleanup_after_exit(&name, &owner) {
+        eprintln!("Kept {name}. {error}. Run roomkey audit.");
     }
     result.with_context(|| format!("Could not launch {agent}"))
 }
@@ -153,6 +164,29 @@ pub fn handle(agent: &str) -> Result<()> {
         "SessionEnd" => {
             repo.db
                 .execute("DELETE FROM visitors WHERE session=?1", [&owner])?;
+            // Claude --worktree can send SessionEnd without WorktreeRemove.
+            // The parent still has the worktree open until this hook returns.
+            if let Some(room) = current
+                && room.owner == format!("native:{owner}")
+                && room.state == "active"
+                && matches!(
+                    input["reason"].as_str(),
+                    Some("other" | "prompt_input_exit")
+                )
+            {
+                repo.release(room, &room.owner)?;
+                let _cleanup = Command::new(env::current_exe()?)
+                    .arg("retry-cleanup")
+                    .arg(&room.name)
+                    .arg(&room.owner)
+                    .current_dir(&repo.main)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .context("Workspace released. Run roomkey clean to retry")?;
+            }
             for room in rooms
                 .iter()
                 .filter(|r| r.owner == owner && r.state == "active")

@@ -302,3 +302,57 @@ fn launcher_waits_for_a_closing_shell_and_rechecks_edits() {
         }
     }
 }
+
+#[test]
+fn native_exit_retries_after_claude_closes_and_preserves_drafts() {
+    let p = Project::new();
+    p.ok(&["init"]);
+    for name in ["clean", "draft"] {
+        let path = PathBuf::from(p.event(
+            "claude",
+            "WorktreeCreate",
+            name,
+            &p.main,
+            json!({"name":name}),
+            true,
+        ));
+        let open = fs::File::open(path.join(".gitignore")).unwrap();
+        p.event(
+            "claude",
+            "SessionEnd",
+            name,
+            &path,
+            json!({"reason":"clear"}),
+            true,
+        );
+        assert!(p.ok(&["list"]).contains("active"));
+        p.event(
+            "claude",
+            "SessionEnd",
+            name,
+            &path,
+            json!({"reason":"other"}),
+            true,
+        );
+        assert!(p.ok(&["list"]).contains("released"));
+        if name == "draft" {
+            fs::write(path.join("draft"), "unfinished").unwrap();
+        }
+        drop(open);
+        if name == "clean" {
+            for _ in 0..100 {
+                if !path.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!path.exists());
+        } else {
+            assert!(p.ok(&["clean"]).contains("Kept"));
+            assert_eq!(
+                fs::read_to_string(path.join("draft")).unwrap(),
+                "unfinished"
+            );
+        }
+    }
+}

@@ -67,6 +67,8 @@ enum Action {
     Uninstall,
     #[command(hide = true)]
     Hook { agent: String },
+    #[command(hide = true)]
+    RetryCleanup { name: String, owner: String },
 }
 
 fn demo() -> Result<()> {
@@ -121,6 +123,7 @@ fn run() -> Result<ExitCode> {
     match cli.action {
         Action::Init { root } => Repo::open(&dir, true)?.install(root.as_deref())?,
         Action::Demo => demo()?,
+        Action::RetryCleanup { name, owner } => agents::retry_cleanup(&name, &owner)?,
         Action::Hook { agent } => agents::handle(&agent)?,
         Action::Claude(ref opts) | Action::Codex(ref opts) => {
             let agent = if matches!(cli.action, Action::Claude(_)) {
