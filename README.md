@@ -1,12 +1,21 @@
-# Roomkey
+<p align="center">
+  <img src="./.github/roomkey.svg" width="380" alt="Roomkey">
+</p>
 
-**Automatic workspace management for AI coding agents.**
+<p align="center"><strong>Automatic workspace management for AI coding agents.</strong></p>
 
-Roomkey gives each agent its own Git worktree so Claude Code and Codex can work on the same project in parallel. When a session ends, Roomkey cleans up idle worktrees and keeps unfinished work.
+<p align="center">
+  <a href="#getting-started">Get started</a> ·
+  <a href="#run-agents-side-by-side">Run agents</a> ·
+  <a href="#cleanup">Cleanup</a> ·
+  <a href="#project-settings">Settings</a>
+</p>
+
+Run Claude Code and Codex side by side, even when they’re editing the same files. Roomkey gives each agent its own Git worktree. When a session ends, Roomkey cleans up idle worktrees and keeps unfinished work.
 
 ## Getting started
 
-Run this once from the root of your Git repository.
+Run this once at the root of your repository.
 
 ```sh
 npx roomkey init
