@@ -65,8 +65,11 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           npm publish --dry-run --ignore-scripts --access public "./dist/roomkey-$VERSION.tgz"
-          cargo publish --dry-run --locked
-          cmp "dist/roomkey-$VERSION.crate" "target/package/roomkey-$VERSION.crate"
+          # Keep the dry run separate so the comparison cannot reuse the build archive.
+          dry_run=$(mktemp -d)
+          cargo publish --dry-run --locked --target-dir "$dry_run"
+          archive=$(find "$dry_run/package" -type f -name 'roomkey-*.crate')
+          cmp "dist/roomkey-$VERSION.crate" "$archive"
           ruby -c dist/roomkey.rb
 
   github:
