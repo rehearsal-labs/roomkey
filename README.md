@@ -20,7 +20,21 @@ Roomkey has built-in hooks for Claude Code and Codex. Open a new session and rev
 
 To see which agents have connected, run `npx roomkey status`. In Codex, you can review pending hooks under **Settings → Hooks** or with `/hooks`.
 
-Roomkey requires Node.js 20 or newer, Git and a repository with at least one commit. Cleanup uses `lsof`. On Debian and Ubuntu, install `lsof` and `procps`.
+Roomkey needs Git and a repository with at least one commit. Cleanup uses `lsof`. On Debian and Ubuntu, install `lsof` and `procps`. The `npx` command requires Node.js 20 or newer.
+
+### Homebrew and Cargo
+
+You can also install the native CLI with Homebrew or Cargo.
+
+```sh
+brew install rehearsal-labs/tap/roomkey
+```
+
+```sh
+cargo install roomkey --locked
+```
+
+After either installation, run `roomkey init` in your repository. You can use `roomkey` in place of `npx roomkey` throughout this guide.
 
 ## Run agents side by side
 

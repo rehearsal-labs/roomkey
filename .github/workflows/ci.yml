@@ -77,6 +77,9 @@ jobs:
           node npm/assemble.cjs
           cargo package --locked
           cp target/package/roomkey-*.crate dist/
+          cargo publish --dry-run --locked --no-verify
+          cmp dist/roomkey-*.crate target/package/roomkey-*.crate
+          npm publish --dry-run --ignore-scripts --access public dist/roomkey-*.tgz
           (cd dist && sha256sum *.tar.gz *.tgz *.crate roomkey.rb > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -97,8 +100,7 @@ jobs:
       - *checkout
       - *node
       - *dependencies
-      - &download
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: roomkey-release
           path: dist
@@ -106,8 +108,10 @@ jobs:
         run: |
           (cd dist && shasum -a 256 -c SHA256SUMS)
           bash tests/package.sh
+      - name: Set up Homebrew on Linux
+        if: runner.os == 'Linux'
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f
       - name: Install and test the formula against local release assets
-        if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_ANALYTICS: 1
