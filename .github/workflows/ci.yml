@@ -122,6 +122,8 @@ jobs:
           sed "s|https://github.com/rehearsal-labs/roomkey/releases/download/v[0-9.]*|file://$PWD/dist|g" dist/roomkey.rb > "$tap/Formula/roomkey.rb"
           grep -q 'file://' "$tap/Formula/roomkey.rb"
           brew install roomkey-ci/local/roomkey
+          roomkey_path="$(brew --prefix roomkey-ci/local/roomkey)/bin/roomkey"
+          "$roomkey_path" demo
           brew test roomkey-ci/local/roomkey
 
   verified:

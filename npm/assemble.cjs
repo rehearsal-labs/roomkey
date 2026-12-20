@@ -64,7 +64,14 @@ fs.writeFileSync('dist/roomkey.rb', `class Roomkey < Formula
 
   test do
     assert_match "roomkey #{version}", shell_output("#{bin}/roomkey --version")
-    assert_match "Demo complete", shell_output("#{bin}/roomkey demo")
+    mkdir "project" do
+      system "git", "init", "-q", "-b", "main"
+      system "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "commit", "--no-gpg-sign", "--allow-empty", "-qm", "Initial commit"
+      system bin/"roomkey", "init"
+      assert_match "No temporary workspaces", shell_output("#{bin}/roomkey list")
+      system bin/"roomkey", "uninstall"
+    end
   end
 end
 `)
