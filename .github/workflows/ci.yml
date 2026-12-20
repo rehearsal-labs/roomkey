@@ -1,0 +1,137 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix: &native
+        include:
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - &dependencies
+        name: Check native tools
+        run: |
+          test "$(node -p 'process.platform + "-" + process.arch')" = "${{ matrix.target }}"
+          if [[ "$RUNNER_OS" == Linux ]] && ! command -v lsof; then
+            sudo apt-get update -qq
+            sudo apt-get install -y lsof
+          fi
+          command -v git lsof ps
+      - name: Check Rust
+        run: |
+          rustup default stable
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked -- --test-threads=1
+      - name: Build native archive
+        run: |
+          npm run build
+          node npm/roomkey.cjs demo
+          mkdir -p dist
+          tar -czf dist/roomkey-${{ matrix.target }}.tar.gz -C npm/bin/${{ matrix.target }} roomkey
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *node
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      - name: Assemble npm package, Homebrew formula and crate
+        run: |
+          node npm/assemble.cjs
+          cargo package --locked
+          cp target/package/roomkey-*.crate dist/
+          cargo publish --dry-run --locked --no-verify
+          cmp dist/roomkey-*.crate target/package/roomkey-*.crate
+          npm publish --dry-run --ignore-scripts --access public ./dist/roomkey-*.tgz
+          (cd dist && sha256sum *.tar.gz *.tgz *.crate roomkey.rb > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: roomkey-release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    needs: package
+    name: Install (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix: *native
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *node
+      - *dependencies
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roomkey-release
+          path: dist
+      - name: Verify the assembled package and exercise setup offline
+        run: |
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          bash tests/package.sh
+      - name: Set up Homebrew on Linux
+        if: runner.os == 'Linux'
+        uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f
+      - name: Install and test the formula against local release assets
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_ANALYTICS: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          tap="$(brew --repository)/Library/Taps/roomkey-ci/homebrew-local"
+          mkdir -p "$tap/Formula"
+          sed "s|https://github.com/rehearsal-labs/roomkey/releases/download/v[0-9.]*|file://$PWD/dist|g" dist/roomkey.rb > "$tap/Formula/roomkey.rb"
+          grep -q 'file://' "$tap/Formula/roomkey.rb"
+          brew install roomkey-ci/local/roomkey
+          roomkey_path="$(brew --prefix roomkey-ci/local/roomkey)/bin/roomkey"
+          "$roomkey_path" demo
+          brew test roomkey-ci/local/roomkey
+
+  verified:
+    if: always()
+    needs: [build, package, install]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          test "${{ needs.build.result }}" = success
+          test "${{ needs.package.result }}" = success
+          test "${{ needs.install.result }}" = success

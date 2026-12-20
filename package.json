@@ -1,0 +1,19 @@
+{
+  "name": "roomkey",
+  "version": "0.1.0",
+  "description": "Isolated Git worktrees for coding agents with local ownership and conservative cleanup",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rehearsal-labs/roomkey.git"
+  },
+  "bin": { "roomkey": "npm/roomkey.cjs" },
+  "files": ["npm/roomkey.cjs", "npm/bin/*/roomkey", "setup.md", "LICENSE", "README.md"],
+  "os": ["darwin", "linux"],
+  "cpu": ["x64", "arm64"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node npm/prepare.cjs",
+    "prepublishOnly": "node npm/prepare.cjs --verify"
+  }
+}
