@@ -79,7 +79,7 @@ jobs:
           cp target/package/roomkey-*.crate dist/
           cargo publish --dry-run --locked --no-verify
           cmp dist/roomkey-*.crate target/package/roomkey-*.crate
-          npm publish --dry-run --ignore-scripts --access public dist/roomkey-*.tgz
+          npm publish --dry-run --ignore-scripts --access public ./dist/roomkey-*.tgz
           (cd dist && sha256sum *.tar.gz *.tgz *.crate roomkey.rb > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

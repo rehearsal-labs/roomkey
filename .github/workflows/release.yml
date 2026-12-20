@@ -64,7 +64,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          npm publish --dry-run --ignore-scripts --access public "dist/roomkey-$VERSION.tgz"
+          npm publish --dry-run --ignore-scripts --access public "./dist/roomkey-$VERSION.tgz"
           cargo publish --dry-run --locked
           cmp "dist/roomkey-$VERSION.crate" "target/package/roomkey-$VERSION.crate"
           ruby -c dist/roomkey.rb
@@ -106,7 +106,7 @@ jobs:
       - name: Publish the exact npm archive with OIDC
         env:
           VERSION: ${{ inputs.version }}
-        run: npm publish --ignore-scripts --access public --provenance "dist/roomkey-$VERSION.tgz"
+        run: npm publish --ignore-scripts --access public --provenance "./dist/roomkey-$VERSION.tgz"
 
   cargo:
     needs: verify
