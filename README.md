@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./.github/roomkey.svg" width="380" alt="Roomkey">
+  <img src="https://raw.githubusercontent.com/rehearsal-labs/roomkey/main/.github/roomkey.svg" width="380" alt="Roomkey">
 </p>
 
 <p align="center"><strong>Automatic workspace management for AI coding agents.</strong></p>
