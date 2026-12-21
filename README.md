@@ -5,35 +5,44 @@
 <p align="center"><strong>Automatic workspace management for AI coding agents.</strong></p>
 
 <p align="center">
+  <a href="#why-roomkey">Why Roomkey?</a> ·
   <a href="#getting-started">Get started</a> ·
   <a href="#run-agents-side-by-side">Run agents</a> ·
-  <a href="#cleanup">Cleanup</a> ·
-  <a href="#project-settings">Settings</a>
+  <a href="#cleanup">Cleanup</a>
 </p>
 
-Run Claude Code and Codex side by side, even when they’re editing the same files. Roomkey gives each agent its own Git worktree. When a session ends, Roomkey cleans up idle worktrees and keeps unfinished work.
+Roomkey is an open-source command-line tool for running coding agents side by side on the same project. Each task gets its own folder and Git branch, so two agents can edit the same file without overwriting each other’s changes.
+
+## Why Roomkey?
+
+Git worktrees let you check out several branches at once. Roomkey keeps track of which worktrees are in use and which ones you can remove.
+
+- **Use your preferred agent.** Open a workspace in any agent that accepts a local folder. Agents with shell access can create their own.
+- **Find your work.** See each task, its folder and whether the workspace is still active.
+- **Keep unfinished changes.** Roomkey checks for edits, untracked files and unmerged commits before removing a workspace.
+- **Preview cleanup.** See what Roomkey would remove and why it kept the rest. Worktrees you created outside Roomkey stay untouched.
+
+Try it without an agent account. The demo shows how Roomkey removes a clean workspace and keeps one with a draft. It runs in a temporary repository and deletes it afterward.
+
+```sh
+npx roomkey demo
+```
 
 ## Getting started
 
-Run this once at the root of your repository.
+Run this once at the root of a Git repository with at least one commit.
 
 ```sh
 npx roomkey init
 ```
 
-Or paste this into Claude Code, Codex, Antigravity, or any coding agent you prefer.
+Or paste this into your coding agent.
 
 > Set up Roomkey in this repository using https://raw.githubusercontent.com/rehearsal-labs/roomkey/main/setup.md and tell me if I need to approve anything.
 
-Roomkey has built-in hooks for Claude Code and Codex. Open a new session and review the hooks if prompted. Other agents can [manage workspaces through the CLI](#manage-a-workspace-yourself) if they can run shell commands.
+Roomkey runs on macOS and Linux (x64 and ARM64). You need Git and `lsof`. On Debian and Ubuntu, install `lsof` and `procps`. The `npx` commands require Node.js 20 or newer.
 
-To see which agents have connected, run `npx roomkey status`. In Codex, you can review pending hooks under **Settings → Hooks** or with `/hooks`.
-
-Roomkey needs Git and a repository with at least one commit. Cleanup uses `lsof`. On Debian and Ubuntu, install `lsof` and `procps`. The `npx` command requires Node.js 20 or newer.
-
-### Homebrew and Cargo
-
-You can also install the native CLI with Homebrew or Cargo.
+### Homebrew or Cargo
 
 ```sh
 brew install rehearsal-labs/tap/roomkey
@@ -43,50 +52,76 @@ brew install rehearsal-labs/tap/roomkey
 cargo install roomkey --locked
 ```
 
-After either installation, run `roomkey init` in your repository. You can use `roomkey` in place of `npx roomkey` throughout this guide.
+With either installation, run `roomkey init` and use `roomkey` in place of `npx roomkey` below.
 
 ## Run agents side by side
 
-Run each command in a separate terminal from your project root.
+Say you want one agent to update the navigation and another to fix checkout. From your original project folder, create a workspace for each task.
+
+```sh
+npx roomkey create navigation
+npx roomkey create checkout
+npx roomkey list
+```
+
+Each `create` command prints a folder path. Open each folder in a separate agent session. In a desktop app, choose **Local** if available. The app’s own worktree option may create another folder.
+
+For a project called `shop`, the default layout looks like this.
+
+| Task | Folder | Branch |
+| --- | --- | --- |
+| Navigation | `../.roomkey/shop/navigation` | `roomkey/navigation` |
+| Checkout | `../.roomkey/shop/checkout` | `roomkey/checkout` |
+
+Each branch starts at the latest commit on your current branch. Your uncommitted edits stay in the original folder. To start from another local branch, use `npx roomkey create pricing --base main`.
+
+Review and merge changes as you normally would. After closing each session, return to your original folder and finish its task.
+
+```sh
+npx roomkey finish navigation
+npx roomkey finish checkout
+```
+
+`finish` releases the workspace and tries to remove it. If Roomkey keeps it, the command tells you why.
+
+### Built-in integrations
+
+Claude Code and Codex also have dedicated launchers. Run each command in a separate terminal from your original project folder.
 
 ```sh
 npx roomkey claude navigation
 npx roomkey codex checkout
 ```
 
-Each command starts the installed agent CLI in a new worktree based on your current branch. The agents can edit the same files independently. Uncommitted changes stay in your original checkout.
+Each launcher creates a workspace, starts the installed agent CLI and tries to clean up when the agent exits. You can skip the manual `create` and `finish` steps.
 
-For a project named `shop`, Roomkey puts worktrees in `../.roomkey/shop/`. Choose a different directory outside the repository with `npx roomkey init --root /path/to/workspaces/shop` during setup.
-
-In a desktop app, open the workspace folder in Local mode. The app’s own Worktree button may use a different location.
+For sessions you start directly, `init` installs local hooks for Claude Code and Codex. The hooks give agents workspace instructions and track active sessions. Review any hook prompts, then open a new session. In Codex, use **Settings → Hooks** or `/hooks`. Run `npx roomkey status` to check the connection.
 
 ## Cleanup
 
-Roomkey removes a workspace only after its owner releases it. It checks for edits, untracked and ignored files, unmerged commits, Git locks, open files and other registered sessions.
+If an agent leaves a draft in the checkout workspace, you’ll see why Roomkey kept it.
 
-If a workspace stays behind, check why and preview what Roomkey can remove.
+```text
+Removed navigation.
+roomkey: Kept checkout: Modified, untracked or ignored files remain
+```
+
+Inspect your workspaces and preview cleanup from your original project folder.
 
 ```sh
 npx roomkey audit
 npx roomkey clean --dry-run
 ```
 
-Run `npx roomkey clean` to retry cleanup. A squash merge, rebase or interrupted session may need manual review. Roomkey leaves worktrees it didn’t create alone.
+Run `npx roomkey clean` to retry cleanup. Roomkey only removes released workspaces. Ignored files, open files, Git locks and other registered sessions can also keep a workspace in place. A squash merge, rebase or interrupted session may need manual review.
 
-Git worktrees share history, refs and Git configuration. They also share access to ports, services and databases. Roomkey cannot prevent another process from writing files during cleanup.
-
-## Manage a workspace yourself
-
-```sh
-npx roomkey create pricing --base main
-npx roomkey list
-```
-
-When you’re done, return to your original checkout and run `npx roomkey finish pricing`. This releases the workspace and runs the same cleanup checks.
+Worktrees separate files and share Git history and configuration. You resolve any merge conflicts as usual. Agents still share access to ports, services and databases. Other processes can write files during cleanup.
 
 ## Project settings
 
-Roomkey stores its executable and workspace records in `.git/roomkey/`. It adds local hooks to `.claude/settings.local.json` and `.codex/hooks.json` and excludes both files through `.git/info/exclude`. Setup stops if either file is tracked or another tool manages Claude’s worktree hooks.
+To choose where workspaces go, run `npx roomkey init --root /path/to/workspaces/shop` during setup. Choose a dedicated folder outside the repository.
+
+Roomkey stores its executable and workspace records in `.git/roomkey/`. It adds hooks to `.claude/settings.local.json` and `.codex/hooks.json` and excludes both files through `.git/info/exclude`. Setup stops if either file is tracked or another tool manages Claude’s worktree hooks.
 
 Run `npx roomkey uninstall` to remove the hooks and local executable. Your workspaces and their records stay in place.
 
@@ -99,8 +134,6 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 npm run build
 ```
-
-Run `./target/release/roomkey demo` to try cleanup in a disposable repository without an agent account.
 
 ## License
 
