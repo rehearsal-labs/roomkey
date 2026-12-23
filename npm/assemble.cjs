@@ -69,7 +69,7 @@ fs.writeFileSync('dist/roomkey.rb', `class Roomkey < Formula
       system "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
              "commit", "--no-gpg-sign", "--allow-empty", "-qm", "Initial commit"
       system bin/"roomkey", "init"
-      assert_match "No temporary workspaces", shell_output("#{bin}/roomkey list")
+      assert_match "No linked worktrees.", shell_output("#{bin}/roomkey list")
       system bin/"roomkey", "uninstall"
     end
   end
