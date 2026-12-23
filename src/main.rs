@@ -1,6 +1,7 @@
 mod agents;
 mod audit;
 mod install;
+mod ports;
 mod repo;
 mod rooms;
 use anyhow::{Context, Result, ensure};
@@ -32,6 +33,12 @@ enum Action {
         /// Choose a dedicated workspace directory outside the checkout
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Enable automatic ports without a prompt
+        #[arg(long, conflicts_with = "no_ports")]
+        ports: bool,
+        /// Skip or disable automatic ports
+        #[arg(long)]
+        no_ports: bool,
     },
     /// Show setup progress and the next step for each agent
     Status,
@@ -49,8 +56,14 @@ enum Action {
         #[arg(long, hide = true, default_value = "manual")]
         owner: String,
     },
-    /// Show linked worktrees
+    /// Show linked worktrees and their local URLs
     List,
+    /// Run the development server with automatic ports
+    Dev {
+        /// Optional server command after -- (use {PORT} for a custom port)
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// Inspect managed and unmanaged workspaces without deleting anything
     Audit {
         /// Compare worktree tips with this branch or commit
@@ -128,7 +141,16 @@ fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     let dir = env::current_dir()?;
     match cli.action {
-        Action::Init { root } => Repo::open(&dir, true)?.install(root.as_deref())?,
+        Action::Init {
+            root,
+            ports,
+            no_ports,
+        } => {
+            Repo::open(&dir, true)?.install(root.as_deref())?;
+            ports::setup(&dir, ports, no_ports)?;
+            Repo::inspect(&dir)?.status()?;
+        }
+        Action::Dev { command } => ports::launch(&dir, &command)?,
         Action::Audit { base } => audit::report(&Repo::inspect(&dir)?, base.as_deref())?,
         Action::List => Repo::inspect(&dir)?.list()?,
         Action::Demo => demo()?,

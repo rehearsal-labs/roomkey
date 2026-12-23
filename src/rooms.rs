@@ -202,11 +202,34 @@ impl Repo {
                 entries.push((path, "External".into()));
             }
         }
-        if entries.is_empty() {
+        let routes = crate::ports::routes(self).unwrap_or_else(|e| {
+            eprintln!("Could not read local URLs. {e}");
+            Vec::new()
+        });
+        if entries.is_empty() && routes.is_empty() {
             println!("No linked worktrees.");
         }
+        if !routes.is_empty() {
+            entries.push((&self.main, "Original checkout".into()));
+        }
         for (path, label) in entries {
+            let urls: Vec<_> = routes
+                .iter()
+                .filter(|(cwd, _)| {
+                    paths
+                        .iter()
+                        .filter(|p| cwd.starts_with(p))
+                        .max_by_key(|p| p.components().count())
+                        == Some(path)
+                })
+                .collect();
+            if *path == self.main && urls.is_empty() {
+                continue;
+            }
             println!("{label} | {}", path.display());
+            for (_, url) in urls {
+                println!("  {url}")
+            }
         }
         Ok(())
     }

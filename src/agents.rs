@@ -47,9 +47,19 @@ pub fn session(agent: &str, task: &str, base: Option<&str>, args: &[String]) -> 
     let name = format!("{agent}-{task}");
     let pid = std::process::id().to_string();
     let owner = format!("launcher:{pid}");
-    let path = Repo::open(&cwd, false)?.create(&name, &owner, base)?;
+    let repo = Repo::open(&cwd, false)?;
+    let auto_ports = crate::ports::enabled(&repo)?.is_some();
+    let path = repo.create(&name, &owner, base)?;
+    drop(repo);
     eprintln!("Workspace {}", path.display());
-    let result = Command::new(agent)
+    let mut cmd = Command::new(agent);
+    if auto_ports {
+        if agent == "claude" && !args.iter().any(|a| a.starts_with("--append-system-prompt")) {
+            cmd.args(["--append-system-prompt", crate::ports::GUIDANCE]);
+        }
+        eprintln!("Automatic ports enabled. Use roomkey dev inside this workspace.");
+    }
+    let result = cmd
         .args(args)
         .current_dir(path)
         .env("ROOMKEY_LAUNCHER", &pid)
@@ -155,6 +165,9 @@ pub fn handle(agent: &str) -> Result<()> {
                     "Roomkey is enabled here. There are {count} registered workspaces. Keep routine work in this checkout. For isolation, from this checkout run .git/roomkey/roomkey create {agent}-TASK --owner {owner}, replacing TASK with a short lowercase name. Work only in the returned directory. If you cannot access it, ask for access. Never clone a substitute. When done, from the permanent checkout run .git/roomkey/roomkey finish {agent}-TASK --owner {owner}. Report retained work. Leave other sessions alone. Keep local paths, labels and hook files out of shared artifacts."
                 )
             };
+            if crate::ports::enabled(&repo)?.is_some() {
+                context.push_str(crate::ports::GUIDANCE);
+            }
             if abandoned {
                 context.push_str(" Roomkey found an old or incomplete reservation. Report it and leave it in place.");
             }

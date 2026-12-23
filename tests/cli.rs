@@ -753,3 +753,116 @@ fn replaced_workspace_is_refused() {
     p.ok(&["clean"]);
     assert_eq!(fs::read_to_string(moved.join("notes")).unwrap(), "keep");
 }
+
+#[test]
+fn optional_ports_are_local_and_session_guidance_follows_configuration() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let manifest = r#"{"scripts":{"dev":"vite"}}"#;
+    fs::write(p.main.join("package.json"), manifest).unwrap();
+    p.ok(&["init"]);
+    p.blocked(&["dev"]);
+    let bin = p._temp.path().join("tools");
+    fs::create_dir(&bin).unwrap();
+    let tool = |name: &str, body: &str| {
+        let file = bin.join(name);
+        fs::write(&file, format!("#!/bin/sh\nset -eu\n{body}")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    tool(
+        "node",
+        r#"if [ "$1" = "--version" ]; then echo v24.12.0; exit; fi
+test -f "$1"
+shift
+if [ "$*" = "--version" ]; then echo 0.19.0; exit; fi
+if env | grep -q ^PORTLESS_TUNNEL_OVERRIDE=; then exit 1; fi
+test "$PORTLESS_UNPRIVILEGED" = 1
+test "$PORTLESS_HTTPS" = 0
+test "$PORTLESS_SYNC_HOSTS" = 0
+if [ "$*" = "list --json" ]; then
+printf '{"routes":[{"hostname":"shop.localhost","pid":%s},{"hostname":"orphan.localhost","pid":0}]}' "$PPID"
+else
+echo "launch:$*"
+fi"#,
+    );
+    let invoke = |args: &[&str], success: bool| {
+        let out = Command::new(BIN)
+            .args(args)
+            .current_dir(&p.main)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("PORTLESS_TUNNEL_OVERRIDE", "1")
+            .output()
+            .unwrap();
+        let msg = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(out.status.success(), success, "{args:?} {msg}");
+        msg
+    };
+    tool("npm", "exit 1");
+    invoke(&["init", "--ports"], false);
+    assert!(!p.ok(&["status"]).contains("Automatic ports enabled"));
+    tool(
+        "npm",
+        r#"test "$1" = install
+test "$2" = --prefix
+test "$3" = "$PWD"
+case "$*" in *--ignore-scripts*portless@0.19.0) ;; *) exit 1;; esac
+mkdir -p node_modules/portless/dist
+touch node_modules/portless/dist/cli.js"#,
+    );
+    invoke(&["init", "--ports"], true);
+    assert_eq!(
+        fs::read_to_string(p.main.join("package.json")).unwrap(),
+        manifest
+    );
+    assert!(!p.main.join("node_modules").exists());
+    for agent in ["claude", "codex"] {
+        assert!(
+            p.event(agent, "SessionStart", "dev", &p.main, json!({}), true)
+                .contains("roomkey dev")
+        );
+    }
+    assert!(invoke(&["dev"], true).contains("launch:"));
+    assert!(invoke(&["dev", "--", "node", "app.js"], true).contains("launch:run node app.js"));
+    for script in [
+        "vite --port 3000",
+        "roomkey dev",
+        "portless run vite",
+        "vite build",
+        "unknown-server",
+    ] {
+        fs::write(
+            p.main.join("package.json"),
+            json!({"scripts":{"dev":script}}).to_string(),
+        )
+        .unwrap();
+        invoke(&["dev"], false);
+    }
+    fs::write(
+        p.main.join("package.json"),
+        r#"{"scripts":{"start":"ng serve"}}"#,
+    )
+    .unwrap();
+    assert!(invoke(&["dev"], true).contains("launch:--script start"));
+    fs::write(p.main.join("package.json"), r#"{"workspaces":["apps/*"]}"#).unwrap();
+    fs::create_dir_all(p.main.join("apps/web")).unwrap();
+    fs::write(p.main.join("apps/web/package.json"), manifest).unwrap();
+    p.git(&["add", "apps/web/package.json"]);
+    assert!(invoke(&["dev"], true).contains("launch:"));
+    let state = p.main.join(".git/roomkey/proxy");
+    fs::create_dir(&state).unwrap();
+    fs::write(state.join("routes.json"), "[]").unwrap();
+    let listing = invoke(&["list"], true);
+    assert!(
+        listing.contains("http://shop.localhost:") && !listing.contains("orphan"),
+        "{listing}"
+    );
+    p.ok(&["init", "--no-ports"]);
+    p.blocked(&["dev"]);
+    assert!(
+        !p.event("codex", "SessionStart", "dev", &p.main, json!({}), true)
+            .contains("roomkey dev")
+    );
+}
