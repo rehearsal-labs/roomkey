@@ -1,4 +1,5 @@
 mod agents;
+mod audit;
 mod install;
 mod repo;
 mod rooms;
@@ -48,10 +49,16 @@ enum Action {
         #[arg(long, hide = true, default_value = "manual")]
         owner: String,
     },
-    /// Show managed workspaces
+    /// Show linked worktrees
     List,
     /// Inspect managed and unmanaged workspaces without deleting anything
-    Audit,
+    Audit {
+        /// Compare worktree tips with this branch or commit
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// Protect a workspace from cleanup until you finish it
+    Keep { name: String },
     /// Release a workspace and remove it if clean, merged and idle
     Finish {
         name: String,
@@ -122,6 +129,8 @@ fn run() -> Result<ExitCode> {
     let dir = env::current_dir()?;
     match cli.action {
         Action::Init { root } => Repo::open(&dir, true)?.install(root.as_deref())?,
+        Action::Audit { base } => audit::report(&Repo::inspect(&dir)?, base.as_deref())?,
+        Action::List => Repo::inspect(&dir)?.list()?,
         Action::Demo => demo()?,
         Action::RetryCleanup { name, owner } => agents::retry_cleanup(&name, &owner)?,
         Action::Hook { agent } => agents::handle(&agent)?,
@@ -142,11 +151,11 @@ fn run() -> Result<ExitCode> {
                     agents::verify_owner(&owner)?;
                     println!("{}", repo.create(&name, &owner, base.as_deref())?.display());
                 }
-                Action::List => repo.report(false)?,
-                Action::Audit => repo.report(true)?,
+                Action::Keep { name } => repo.keep(&name)?,
                 Action::Finish { name, owner } => {
                     agents::verify_owner(&owner)?;
-                    repo.finish(&repo.room(&name)?, &owner)
+                    let room = repo.room(&name)?;
+                    repo.finish(&room, &owner)
                         .with_context(|| format!("Kept {name}"))?;
                     println!("Removed {name}.");
                 }

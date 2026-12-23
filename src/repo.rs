@@ -78,12 +78,47 @@ pub fn plain(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn trees(dir: &Path) -> Result<Vec<PathBuf>> {
+#[derive(Default, Debug, PartialEq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub tip: Option<String>,
+    pub branch: Option<String>,
+    pub locked: bool,
+    pub prunable: bool,
+}
+
+pub fn worktrees(dir: &Path) -> Result<Vec<Worktree>> {
     let listing = git_at(dir, &["worktree", "list", "--porcelain", "-z"])?;
-    Ok(listing
-        .split('\0')
-        .filter_map(|line| line.strip_prefix("worktree ").map(PathBuf::from))
-        .collect())
+    listing
+        .split("\0\0")
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let mut lines = entry.split('\0');
+            let path = lines
+                .next()
+                .and_then(|line| line.strip_prefix("worktree "))
+                .context("Missing worktree path")?;
+            let mut tree = Worktree {
+                path: path.into(),
+                ..Worktree::default()
+            };
+            for line in lines {
+                let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+                match key {
+                    "HEAD" => tree.tip = Some(value.into()),
+                    "branch" => tree.branch = Some(value.into()),
+                    "locked" => tree.locked = true,
+                    "prunable" => tree.prunable = true,
+                    _ => {}
+                }
+            }
+            Ok(tree)
+        })
+        .collect()
+}
+
+pub fn trees(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(worktrees(dir)?.into_iter().map(|t| t.path).collect())
 }
 
 pub struct Repo {
@@ -92,11 +127,19 @@ pub struct Repo {
     pub common: PathBuf,
     pub home: PathBuf,
     pub db: Connection,
-    _lock: File,
+    _lock: Option<File>,
 }
 
 impl Repo {
     pub fn open(dir: &Path, init: bool) -> Result<Self> {
+        Self::connect(dir, init, false)
+    }
+
+    pub fn inspect(dir: &Path) -> Result<Self> {
+        Self::connect(dir, false, true)
+    }
+
+    fn connect(dir: &Path, init: bool, read_only: bool) -> Result<Self> {
         let here = PathBuf::from(
             git_at(dir, &["rev-parse", "--show-toplevel"])
                 .context("Open a local Git repository first")?,
@@ -129,34 +172,44 @@ impl Repo {
         }
         let database = home.join("registry.sqlite");
         plain(&database)?;
-        ensure!(
-            init || database.is_file(),
-            "Run roomkey init in the permanent checkout first"
-        );
-        let lock_path = home.join("lock");
-        plain(&lock_path)?;
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)?;
-        // Two agents often start at the same time. Never hold this lock while an agent runs.
-        let started = std::time::Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(fs::TryLockError::WouldBlock) if started.elapsed().as_secs() < 2 => {
-                    std::thread::sleep(std::time::Duration::from_millis(25))
-                }
-                Err(e) => {
-                    return Err(e)
-                        .context("Another Roomkey operation is running. Try again shortly");
+        let empty = read_only && !database.try_exists()?;
+        let (lock, db) = if empty {
+            (None, Connection::open_in_memory()?)
+        } else if read_only {
+            (
+                None,
+                Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            )
+        } else {
+            ensure!(
+                init || database.is_file(),
+                "Run roomkey init in the permanent checkout first"
+            );
+            let lock_path = home.join("lock");
+            plain(&lock_path)?;
+            let lock = File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(lock_path)?;
+            // Never hold the lock while waiting for user input or an agent.
+            let started = std::time::Instant::now();
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock) if started.elapsed().as_secs() < 2 => {
+                        std::thread::sleep(std::time::Duration::from_millis(25))
+                    }
+                    Err(e) => {
+                        return Err(e)
+                            .context("Another Roomkey operation is running. Try again shortly");
+                    }
                 }
             }
-        }
-        let db = Connection::open(database)?;
-        if init {
+            (Some(lock), Connection::open(database)?)
+        };
+        if init || empty {
             db.execute_batch("CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY, value TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS rooms(
                 name TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, base TEXT NOT NULL,

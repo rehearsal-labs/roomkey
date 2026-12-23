@@ -144,7 +144,9 @@ pub fn handle(agent: &str) -> Result<()> {
                 }
             }
             repo.set(&format!("{agent}-seen"), "1")?;
-            let abandoned = rooms.iter().any(|r| r.state == "creating" || r.age > 86400);
+            let abandoned = rooms
+                .iter()
+                .any(|r| r.state == "creating" || (r.state == "active" && r.age > 86400));
             let mut context: String = if current.is_some() {
                 "This session already has an isolated Git worktree. Work here. The owner manages cleanup.".into()
             } else {
@@ -168,13 +170,16 @@ pub fn handle(agent: &str) -> Result<()> {
             // The parent still has the worktree open until this hook returns.
             if let Some(room) = current
                 && room.owner == format!("native:{owner}")
-                && room.state == "active"
+                && matches!(room.state.as_str(), "active" | "kept")
                 && matches!(
                     input["reason"].as_str(),
                     Some("other" | "prompt_input_exit")
                 )
             {
                 repo.release(room, &room.owner)?;
+                if room.state == "kept" {
+                    return Ok(());
+                }
                 let _cleanup = Command::new(env::current_exe()?)
                     .arg("retry-cleanup")
                     .arg(&room.name)
@@ -189,7 +194,7 @@ pub fn handle(agent: &str) -> Result<()> {
             }
             for room in rooms
                 .iter()
-                .filter(|r| r.owner == owner && r.state == "active")
+                .filter(|r| r.owner == owner && matches!(r.state.as_str(), "active" | "kept"))
             {
                 if let Err(e) = repo.finish(room, &owner) {
                     eprintln!("Kept {}. {e}", room.name)
