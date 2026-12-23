@@ -195,7 +195,7 @@ impl Repo {
             plan.apply()?;
         }
         self.set("installed", "yes")?;
-        self.status()
+        Ok(())
     }
 
     pub fn status(&self) -> Result<()> {
@@ -204,6 +204,9 @@ impl Repo {
             return Ok(());
         }
         println!("Workspaces in {}", self.root()?.display());
+        if crate::ports::enabled(self)?.is_some() {
+            println!("Automatic ports enabled. Start your app with roomkey dev.");
+        }
         let mut ready = true;
         for agent in AGENTS {
             let label = if agent == "claude" {
@@ -248,6 +251,7 @@ impl Repo {
             .iter()
             .map(|a| self.hooks(a, true))
             .collect::<Result<Vec<_>>>()?;
+        crate::ports::disable(self)?;
         for plan in plans {
             plan.apply()?;
         }

@@ -47,9 +47,19 @@ pub fn session(agent: &str, task: &str, base: Option<&str>, args: &[String]) -> 
     let name = format!("{agent}-{task}");
     let pid = std::process::id().to_string();
     let owner = format!("launcher:{pid}");
-    let path = Repo::open(&cwd, false)?.create(&name, &owner, base)?;
+    let repo = Repo::open(&cwd, false)?;
+    let auto_ports = crate::ports::enabled(&repo)?.is_some();
+    let path = repo.create(&name, &owner, base)?;
+    drop(repo);
     eprintln!("Workspace {}", path.display());
-    let result = Command::new(agent)
+    let mut cmd = Command::new(agent);
+    if auto_ports {
+        if agent == "claude" && !args.iter().any(|a| a.starts_with("--append-system-prompt")) {
+            cmd.args(["--append-system-prompt", crate::ports::GUIDANCE]);
+        }
+        eprintln!("Automatic ports enabled. Use roomkey dev inside this workspace.");
+    }
+    let result = cmd
         .args(args)
         .current_dir(path)
         .env("ROOMKEY_LAUNCHER", &pid)
@@ -144,7 +154,9 @@ pub fn handle(agent: &str) -> Result<()> {
                 }
             }
             repo.set(&format!("{agent}-seen"), "1")?;
-            let abandoned = rooms.iter().any(|r| r.state == "creating" || r.age > 86400);
+            let abandoned = rooms
+                .iter()
+                .any(|r| r.state == "creating" || (r.state == "active" && r.age > 86400));
             let mut context: String = if current.is_some() {
                 "This session already has an isolated Git worktree. Work here. The owner manages cleanup.".into()
             } else {
@@ -153,6 +165,9 @@ pub fn handle(agent: &str) -> Result<()> {
                     "Roomkey is enabled here. There are {count} registered workspaces. Keep routine work in this checkout. For isolation, from this checkout run .git/roomkey/roomkey create {agent}-TASK --owner {owner}, replacing TASK with a short lowercase name. Work only in the returned directory. If you cannot access it, ask for access. Never clone a substitute. When done, from the permanent checkout run .git/roomkey/roomkey finish {agent}-TASK --owner {owner}. Report retained work. Leave other sessions alone. Keep local paths, labels and hook files out of shared artifacts."
                 )
             };
+            if crate::ports::enabled(&repo)?.is_some() {
+                context.push_str(crate::ports::GUIDANCE);
+            }
             if abandoned {
                 context.push_str(" Roomkey found an old or incomplete reservation. Report it and leave it in place.");
             }
@@ -168,13 +183,16 @@ pub fn handle(agent: &str) -> Result<()> {
             // The parent still has the worktree open until this hook returns.
             if let Some(room) = current
                 && room.owner == format!("native:{owner}")
-                && room.state == "active"
+                && matches!(room.state.as_str(), "active" | "kept")
                 && matches!(
                     input["reason"].as_str(),
                     Some("other" | "prompt_input_exit")
                 )
             {
                 repo.release(room, &room.owner)?;
+                if room.state == "kept" {
+                    return Ok(());
+                }
                 let _cleanup = Command::new(env::current_exe()?)
                     .arg("retry-cleanup")
                     .arg(&room.name)
@@ -189,7 +207,7 @@ pub fn handle(agent: &str) -> Result<()> {
             }
             for room in rooms
                 .iter()
-                .filter(|r| r.owner == owner && r.state == "active")
+                .filter(|r| r.owner == owner && matches!(r.state.as_str(), "active" | "kept"))
             {
                 if let Err(e) = repo.finish(room, &owner) {
                     eprintln!("Kept {}. {e}", room.name)
