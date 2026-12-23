@@ -1,4 +1,4 @@
-use crate::repo::{Repo, git_at, path_str, plain, trees};
+use crate::repo::{Repo, git_at, path_str, plain, trees, worktree_status};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::params;
 use std::{
@@ -305,15 +305,7 @@ impl Repo {
             "Unmerged commits or rewritten history"
         );
         ensure!(
-            local(&[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--ignored",
-                "--untracked-files=all",
-                "--ignore-submodules=none"
-            ])?
-            .is_empty(),
+            worktree_status(path, "--ignored")?.is_empty(),
             "Modified, untracked or ignored files remain"
         );
         ensure!(

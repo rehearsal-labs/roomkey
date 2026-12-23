@@ -161,6 +161,44 @@ fn unsafe_setup_and_foreign_paths_are_refused() {
 }
 
 #[test]
+fn unreadable_ignored_files_keep_the_workspace_registered() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new();
+    p.ok(&["init"]);
+    let dir = PathBuf::from(p.ok(&["create", "private"]));
+    let cache = dir.join("cache");
+    fs::create_dir(&cache).unwrap();
+    let draft = cache.join("draft");
+    fs::write(&draft, "unfinished").unwrap();
+    let before = p.git(&["worktree", "list", "--porcelain"]);
+    let original = fs::metadata(&cache).unwrap().permissions();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&cache).is_ok() {
+        // Root can read mode 000, so this fixture needs an unprivileged user.
+        fs::set_permissions(&cache, original).unwrap();
+        return;
+    }
+    p.blocked(&["finish", "private"]);
+    let preview = p.ok(&["clean", "--dry-run"]);
+    let clean = p.ok(&["clean"]);
+    fs::set_permissions(&cache, original).unwrap();
+
+    for report in [preview, clean] {
+        assert!(
+            report.contains("Kept") && !report.contains("Would remove"),
+            "{report}"
+        );
+    }
+    assert_eq!(p.git(&["worktree", "list", "--porcelain"]), before);
+    assert_eq!(
+        run(&dir, "git", &["rev-parse", "--show-toplevel"], true),
+        dir.to_str().unwrap()
+    );
+    assert_eq!(fs::read_to_string(draft).unwrap(), "unfinished");
+}
+
+#[test]
 fn active_dirty_locked_and_unmerged_work_survives_until_safe() {
     let p = Project::new();
     p.ok(&["init"]);

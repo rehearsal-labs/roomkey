@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-pub fn git_at(dir: &Path, args: &[&str]) -> Result<String> {
+fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
     let mut git = Command::new("git");
     for (key, _) in env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -29,6 +29,36 @@ pub fn git_at(dir: &Path, args: &[&str]) -> Result<String> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
+    Ok(out)
+}
+
+pub fn worktree_status(dir: &Path, ignored: &str) -> Result<String> {
+    let out = git_output(
+        dir,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            ignored,
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    // Git can exit successfully after skipping an unreadable directory.
+    ensure!(
+        out.stderr.is_empty(),
+        "Git could not inspect every file. Check workspace permissions"
+    );
+    String::from_utf8(out.stdout).context("Git returned a non-UTF-8 path")
+}
+
+pub fn git_at(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = git_output(dir, args)?;
     let text = String::from_utf8(out.stdout).context("Git returned a non-UTF-8 path")?;
     Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
 }
