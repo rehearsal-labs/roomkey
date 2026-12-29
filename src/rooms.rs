@@ -1,8 +1,7 @@
-use crate::repo::{Repo, git_at, path_str, plain, trees};
+use crate::repo::{Repo, git_at, path_str, plain, trees, worktree_status};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::params;
 use std::{
-    fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
@@ -14,7 +13,7 @@ pub struct Room {
     pub path: PathBuf,
     pub owner: String,
     pub state: String,
-    base: String,
+    pub base: String,
     start: String,
     inode: Option<u64>,
     admin: Option<PathBuf>,
@@ -22,7 +21,7 @@ pub struct Room {
 }
 
 impl Room {
-    fn interrupted(&self) -> bool {
+    pub fn interrupted(&self) -> bool {
         let Some(pid) = self
             .owner
             .strip_prefix("launcher:")
@@ -129,9 +128,34 @@ impl Repo {
         Ok(path)
     }
 
+    pub fn keep(&self, name: &str) -> Result<()> {
+        ensure!(
+            self.here == self.main,
+            "Run roomkey keep from the permanent checkout"
+        );
+        let room = self.room(name)?;
+        ensure!(
+            matches!(room.state.as_str(), "active" | "released" | "kept"),
+            "Check the reservation with roomkey audit"
+        );
+        self.verify_workspace(&room)?;
+        // Keep the owner until its exit hook hands the workspace back.
+        let owner = if room.state == "released" || room.interrupted() {
+            "manual"
+        } else {
+            &room.owner
+        };
+        self.db.execute(
+            "UPDATE rooms SET state='kept',owner=?1 WHERE name=?2",
+            params![owner, name],
+        )?;
+        println!("Keeping {name}. Run roomkey finish {name} when done.");
+        Ok(())
+    }
+
     pub fn release(&self, room: &Room, owner: &str) -> Result<()> {
         ensure!(
-            room.state != "creating",
+            matches!(room.state.as_str(), "active" | "released" | "kept"),
             "Incomplete reservation. Inspect manually"
         );
         ensure!(
@@ -139,6 +163,13 @@ impl Repo {
                 || (owner == "manual" && (room.state == "released" || room.interrupted())),
             "Another session owns this workspace"
         );
+        if room.state == "kept" && owner != "manual" {
+            self.db.execute(
+                "UPDATE rooms SET owner='manual' WHERE name=?1",
+                [&room.name],
+            )?;
+            return Ok(());
+        }
         self.db.execute(
             "UPDATE rooms SET state='released' WHERE name=?1",
             [&room.name],
@@ -151,63 +182,66 @@ impl Repo {
         self.remove(&self.room(&room.name)?)
     }
 
-    pub fn report(&self, audit: bool) -> Result<()> {
+    pub fn list(&self) -> Result<()> {
         let rooms = self.rooms()?;
-        let mut found = false;
+        let paths = trees(&self.main)?;
+        let mut entries = Vec::new();
         for room in &rooms {
             let owner = room.owner.split(':').next().unwrap_or("unknown");
-            let note = if !audit {
-                String::new()
-            } else {
-                match self.check(room) {
-                    Ok(_) => " | ready for cleanup".to_string(),
-                    Err(e) => format!(" | {e}"),
-                }
-            };
-            let age = if room.state == "active" && room.interrupted() {
-                " | interrupted launcher, inspect before finish"
+            let state = if room.state == "active" && room.interrupted() {
+                "interrupted launcher"
             } else if room.state == "active" && room.age > 86400 {
-                " | check owner"
+                "active, check owner"
             } else {
-                ""
+                &room.state
             };
-            println!(
-                "{} | {} | {}{}{} | {}",
-                room.name,
-                owner,
-                room.state,
-                age,
-                note,
-                room.path.display()
-            );
-            found = true;
+            entries.push((&room.path, format!("{} | {owner} | {state}", room.name)));
         }
-        if audit {
-            let root = self.root()?;
-            let mut other = trees(&self.main)?;
-            for entry in fs::read_dir(root)? {
-                let path = entry?.path();
-                if path.is_dir() && !other.contains(&path) {
-                    other.push(path)
-                }
-            }
-            for path in other {
-                if path != self.main && !rooms.iter().any(|r| r.path == path) {
-                    println!("Unmanaged | {} | left alone", path.display());
-                    found = true;
-                }
+        for path in paths.iter().skip(1) {
+            if !rooms.iter().any(|room| room.path == *path) {
+                entries.push((path, "External".into()));
             }
         }
-        if !found {
-            println!("No temporary workspaces.")
+        let routes = crate::ports::routes(self).unwrap_or_else(|e| {
+            eprintln!("Could not read local URLs. {e}");
+            Vec::new()
+        });
+        if entries.is_empty() && routes.is_empty() {
+            println!("No linked worktrees.");
+        }
+        if !routes.is_empty() {
+            entries.push((&self.main, "Original checkout".into()));
+        }
+        for (path, label) in entries {
+            let urls: Vec<_> = routes
+                .iter()
+                .filter(|(cwd, _)| {
+                    paths
+                        .iter()
+                        .filter(|p| cwd.starts_with(p))
+                        .max_by_key(|p| p.components().count())
+                        == Some(path)
+                })
+                .collect();
+            if *path == self.main && urls.is_empty() {
+                continue;
+            }
+            println!("{label} | {}", path.display());
+            for (_, url) in urls {
+                println!("  {url}")
+            }
         }
         Ok(())
+    }
+
+    pub fn cleanup_check(&self, room: &Room) -> Result<()> {
+        self.check(room).map(|_| ())
     }
 
     pub fn clean(&self, dry: bool) -> Result<()> {
         for room in self.rooms()? {
             let result = if dry {
-                self.check(&room).map(|_| ())
+                self.cleanup_check(&room)
             } else {
                 self.remove(&room)
             };
@@ -240,13 +274,8 @@ impl std::fmt::Display for Busy {
 impl std::error::Error for Busy {}
 
 impl Repo {
-    fn check(&self, room: &Room) -> Result<Permit> {
+    pub fn verify_workspace(&self, room: &Room) -> Result<()> {
         let path = &room.path;
-        ensure!(
-            room.state == "released",
-            "{} workspace, awaiting release",
-            room.state
-        );
         ensure!(
             valid(&room.name) && *path == self.root()?.join(&room.name) && *path != self.main,
             "Path is outside this project's workspace directory"
@@ -266,16 +295,44 @@ impl Repo {
             |r| r.get(0),
         )?;
         ensure!(!visiting, "Another session is registered");
+        let admin = self.linked_admin(path)?;
+        ensure!(
+            room.admin.as_ref() == Some(&admin) && trees(&self.main)?.contains(path),
+            "Git registration changed"
+        );
+        ensure!(
+            git_at(path, &["symbolic-ref", "HEAD"])? == format!("refs/heads/{}", room.branch()),
+            "The checked-out branch changed"
+        );
+        Ok(())
+    }
+
+    pub fn linked_admin(&self, path: &Path) -> Result<PathBuf> {
+        plain(path)?;
+        path_str(path)?;
+        ensure!(
+            path != self.main
+                && path.is_dir()
+                && path.join(".git").is_file()
+                && !path.join(".git").is_symlink(),
+            "Missing or replaced workspace"
+        );
         let local = |args: &[&str]| git_at(path, args);
         let admin = PathBuf::from(local(&["rev-parse", "--absolute-git-dir"])?);
         plain(&admin)?;
         ensure!(
-            room.admin.as_ref() == Some(&admin)
-                && admin.parent() == Some(&self.common.join("worktrees"))
+            admin.parent() == Some(&self.common.join("worktrees"))
                 && local(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?
                     == path_str(&self.common)?
-                && local(&["rev-parse", "--show-toplevel"])? == path_str(path)?
-                && trees(&self.main)?.contains(path),
+                && local(&["rev-parse", "--show-toplevel"])? == path_str(path)?,
+            "Git registration changed"
+        );
+        let backlink = std::fs::read_to_string(admin.join("gitdir"))?;
+        ensure!(
+            admin
+                .join(backlink.trim_end_matches(['\r', '\n']))
+                .canonicalize()?
+                == path.join(".git"),
             "Git registration changed"
         );
         for file in [
@@ -294,10 +351,19 @@ impl Repo {
                 "Locked or Git operation in progress"
             );
         }
+        Ok(admin)
+    }
+
+    fn check(&self, room: &Room) -> Result<Permit> {
+        ensure!(room.state != "kept", "Protected by roomkey keep");
         ensure!(
-            local(&["symbolic-ref", "HEAD"])? == format!("refs/heads/{}", room.branch()),
-            "The checked-out branch changed"
+            room.state == "released",
+            "{} workspace, awaiting release",
+            room.state
         );
+        self.verify_workspace(room)?;
+        let path = &room.path;
+        let local = |args: &[&str]| git_at(path, args);
         let tip = local(&["rev-parse", "HEAD"])?;
         ensure!(
             self.git(&["merge-base", &tip, &room.base])? == tip
@@ -305,15 +371,7 @@ impl Repo {
             "Unmerged commits or rewritten history"
         );
         ensure!(
-            local(&[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--ignored",
-                "--untracked-files=all",
-                "--ignore-submodules=none"
-            ])?
-            .is_empty(),
+            worktree_status(path, "--ignored")?.is_empty(),
             "Modified, untracked or ignored files remain"
         );
         ensure!(
@@ -322,11 +380,7 @@ impl Repo {
                 .all(|s| s.is_empty() || s.starts_with("H ")),
             "Special index flags"
         );
-        let lsof = ["/usr/sbin/lsof", "/usr/bin/lsof"]
-            .into_iter()
-            .find(|s| Path::new(s).is_file())
-            .context("Install lsof to check for open files")?;
-        let busy = Command::new(lsof)
+        let busy = Command::new(lsof()?)
             .args(["-nP", "-t", "+D"])
             .arg(path)
             .output()?;
@@ -362,4 +416,11 @@ impl Repo {
         }
         Ok(())
     }
+}
+
+pub fn lsof() -> Result<&'static str> {
+    ["/usr/sbin/lsof", "/usr/bin/lsof"]
+        .into_iter()
+        .find(|s| Path::new(s).is_file())
+        .context("Install lsof to inspect workspace processes")
 }

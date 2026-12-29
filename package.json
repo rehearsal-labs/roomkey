@@ -1,6 +1,6 @@
 {
   "name": "roomkey",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Isolated Git worktrees for coding agents with local ownership and conservative cleanup",
   "license": "Apache-2.0",
   "repository": {

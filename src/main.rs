@@ -1,5 +1,7 @@
 mod agents;
+mod audit;
 mod install;
+mod ports;
 mod repo;
 mod rooms;
 use anyhow::{Context, Result, ensure};
@@ -31,6 +33,12 @@ enum Action {
         /// Choose a dedicated workspace directory outside the checkout
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Enable automatic ports without a prompt
+        #[arg(long, conflicts_with = "no_ports")]
+        ports: bool,
+        /// Skip or disable automatic ports
+        #[arg(long)]
+        no_ports: bool,
     },
     /// Show setup progress and the next step for each agent
     Status,
@@ -48,10 +56,22 @@ enum Action {
         #[arg(long, hide = true, default_value = "manual")]
         owner: String,
     },
-    /// Show managed workspaces
+    /// Show linked worktrees and their local URLs
     List,
+    /// Run the development server with automatic ports
+    Dev {
+        /// Optional server command after -- (use {PORT} for a custom port)
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// Inspect managed and unmanaged workspaces without deleting anything
-    Audit,
+    Audit {
+        /// Compare worktree tips with this branch or commit
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// Protect a workspace from cleanup until you finish it
+    Keep { name: String },
     /// Release a workspace and remove it if clean, merged and idle
     Finish {
         name: String,
@@ -121,7 +141,18 @@ fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     let dir = env::current_dir()?;
     match cli.action {
-        Action::Init { root } => Repo::open(&dir, true)?.install(root.as_deref())?,
+        Action::Init {
+            root,
+            ports,
+            no_ports,
+        } => {
+            Repo::open(&dir, true)?.install(root.as_deref())?;
+            ports::setup(&dir, ports, no_ports)?;
+            Repo::inspect(&dir)?.status()?;
+        }
+        Action::Dev { command } => ports::launch(&dir, &command)?,
+        Action::Audit { base } => audit::report(&Repo::inspect(&dir)?, base.as_deref())?,
+        Action::List => Repo::inspect(&dir)?.list()?,
         Action::Demo => demo()?,
         Action::RetryCleanup { name, owner } => agents::retry_cleanup(&name, &owner)?,
         Action::Hook { agent } => agents::handle(&agent)?,
@@ -142,11 +173,11 @@ fn run() -> Result<ExitCode> {
                     agents::verify_owner(&owner)?;
                     println!("{}", repo.create(&name, &owner, base.as_deref())?.display());
                 }
-                Action::List => repo.report(false)?,
-                Action::Audit => repo.report(true)?,
+                Action::Keep { name } => repo.keep(&name)?,
                 Action::Finish { name, owner } => {
                     agents::verify_owner(&owner)?;
-                    repo.finish(&repo.room(&name)?, &owner)
+                    let room = repo.room(&name)?;
+                    repo.finish(&room, &owner)
                         .with_context(|| format!("Kept {name}"))?;
                     println!("Removed {name}.");
                 }
